@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Phapoom Saksri <hello@mindhas403.dev>
+Date: Thu, 17 Dec 2026 20:29:11 +0700
+Subject: [PATCH] Runtime: narrow shared_range of buffer-backed textures to
+ their own bytes
+
+`TextureObject::shared_range` returned `named.buffer.shared_range(atom)` for
+textures over a Shared buffer, flushing and invalidating the entire backing
+buffer instead of the texture's own sub-range. On non-coherent devices where
+many textures live at different offsets inside a large Shared region buffer,
+each submission touching one texture flushed the whole region, and
+`Keep::Restore` during host-memory texture creation also flushed and
+invalidated the entire backing buffer around its one-time restore copy.
+
+For `Body::Image` textures over a Shared buffer, return
+`named.buffer.shared_span(named.place.offset, len, atom)` using `image.bytes`
+when in place and `height * bytes_per_row` when copied, keeping whole-buffer
+flushing for texture buffers (`Body::Texels`).
+
+RUNTIME_VERSION 2628 -> 2629.
+
+Upstream-Status: Pending
+Signed-off-by: Phapoom Saksri <hello@mindhas403.dev>
+---
+ crates/metal2vulkan-runtime/README.md        | 6 ++++--
+ crates/metal2vulkan-runtime/src/coherence.rs | 7 ++++---
+ crates/metal2vulkan-runtime/src/texture.rs   | 8 ++++++++
+ crates/metal2vulkan/src/cache/mod.rs         | 2 +-
+ 4 files changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 6ff5e455ffbd9820c66a66a0b06cf7b5159cca02..66d3872fff97e479bed59de7c545cd6f8375b804 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -797,8 +797,10 @@ at these points:
+   whole Shared memory of a heap it keeps other than by declaration. Where a command may write
+   outside its bound slots (`CommandBuffer::writes_unbound`), it may also write each declared
+   heap and every texture it keeps over a Shared buffer in an image of its own. A texture over a
+-  Shared buffer counts as the whole buffer. A texture placed in a Shared heap's block counts
+-  as its image's bytes there. A texture over a Shared buffer in an image of its own goes back to
++  Shared buffer counts as its own bytes in the buffer (its bound image bytes in place, or its rows'
++  span for a copied image; the whole buffer for a texture buffer). A texture placed in a Shared
++  heap's block counts as its image's bytes there. A texture over a Shared buffer in an image of its
++  own goes back to
+   its buffer by a copy that the command buffer which wrote it records, so that command buffer is
+   the one that may write the buffer. A block declared with `CommandBuffer::declare_read_block` is
+   not written. The flush comes first because Vulkan leaves a range undefined when the host wrote
+diff --git a/crates/metal2vulkan-runtime/src/coherence.rs b/crates/metal2vulkan-runtime/src/coherence.rs
+index 34fdda2b29477434dac3a1a2d9697789124f3e01..5cecf6a7aba523577819ff8cf987ee7b1231f375 100644
+--- a/crates/metal2vulkan-runtime/src/coherence.rs
++++ b/crates/metal2vulkan-runtime/src/coherence.rs
+@@ -35,9 +35,10 @@
+ //! block it keeps other than by a declaration; and, where a command may write through something
+ //! other than its bound slots (`CommandBuffer::writes_unbound`), each heap's block it declares
+ //! (`use_heap`) and each texture over a Shared buffer in an image of its own that it keeps. A
+-//! texture over a Shared buffer counts as the whole buffer it lies over
+-//! (`TextureObject::shared_range`), not only its own bytes in it; one placed in a heap's block,
+-//! as its image's bytes there. A texture in an image of its own needs no rule of its own: the
++//! texture over a Shared buffer counts as its own bytes in the buffer
++//! (`TextureObject::shared_range`: its bound image bytes in place, or its rows' span for a copied
++//! image; the whole buffer for a texture buffer), and one placed in a heap's block as its image's
++//! bytes there. A texture in an image of its own needs no rule of its own: the
+ //! copy back that brings its image to its buffer is owed only by a command of the command
+ //! buffer that wrote it, which names the texture, and is recorded in that command's segment,
+ //! before the next command that reaches the buffer or at the segment's end (`crate::over`). A
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 87b2154e0e0b600ea9f5f24a63a015f36a3fe3c9..c92f00ab1bd4d9db5ce8c5b8362e80422e4b5029 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -9136,6 +9136,14 @@ pub(crate) trait TextureObject {
+     /// what the flushes and invalidates of Shared memory name (`crate::coherence`).
+     fn shared_range(&self, atom: u64) -> Option<crate::coherence::Range> {
+         if let Some(named) = &self.object().named {
++            if let Body::Image(image) = &self.object().body {
++                let len = match named.form {
++                    Form::InPlace => image.bytes,
++                    Form::Copied(_) => u64::from(self.object().descriptor.height)
++                        .saturating_mul(named.place.bytes_per_row),
++                };
++                return named.buffer.shared_span(named.place.offset, len, atom);
++            }
+             return named.buffer.shared_range(atom);
+         }
+         if let Body::Image(image) = &self.object().body {
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 9e9fd34c1139e516fe1267dd0de0df30a0806bb6..a0e4722345380cac28b76dc6f9cee23ae0fb4779 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2628;
++pub const RUNTIME_VERSION: u32 = 2629;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
