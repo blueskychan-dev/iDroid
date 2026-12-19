@@ -26,7 +26,7 @@ Signed-off-by: Phapoom Saksri <hello@mindhas403.dev>
  1 file changed, 36 insertions(+), 15 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a2141529667e871e6 100644
+index 339060acf52bfc33b2d70f9411f91a1930a46ff8..e7bb1435ebea713f6ffb9e01c32022e9d5584481 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
 @@ -74,6 +74,7 @@
@@ -37,7 +37,7 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  #include <algorithm>
  #include <atomic>
  #include <cstring>
-@@ -1966,8 +1967,12 @@ enum RgfxStage : unsigned {
+@@ -1973,8 +1974,12 @@ enum RgfxStage : unsigned {
  	// The handlers, added until the commit, which `_handlersLock` orders them against: once
  	// committed, the lists are only read, by the thread that delivers.
  	std::mutex _handlersLock;
@@ -52,16 +52,16 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  	// The queue's completion-ring reader, taken at commit; null when the queue has none
  	// (a unit test driving the queue without one), in which case the buffer holds its
  	// seqno. `_readerHold` keeps a reader the queue owns alive while the buffer is in
-@@ -2125,8 +2130,6 @@ enum RgfxStage : unsigned {
- 		cb->_retained = retained;
+@@ -2133,8 +2138,6 @@ enum RgfxStage : unsigned {
  		cb->_ring = ring;
  		cb->_status.store(MTLCommandBufferStatusNotEnqueued);
+ 		cb->_unsupportedViewportTransform.store(false);
 -		cb->_completedHandlers = [NSMutableArray array];
 -		cb->_scheduledHandlers = [NSMutableArray array];
  		cb->_completedWaiters = [NSMutableArray array];
  		cb->_scheduledWaiters = [NSMutableArray array];
  		cb->_stageTimes[kRgfxStageCreation].store(mach_absolute_time());
-@@ -2172,6 +2175,12 @@ enum RgfxStage : unsigned {
+@@ -2180,6 +2183,12 @@ enum RgfxStage : unsigned {
  		_bodyPool->giveBack(_body);
  		_bodyPool = nullptr;
  	}
@@ -74,7 +74,7 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  	delete _encoder;
  }
  
-@@ -2509,16 +2518,16 @@ enum RgfxStage : unsigned {
+@@ -2519,16 +2528,16 @@ enum RgfxStage : unsigned {
  	// can be added after the commit, so the lists are final here.
  	{
  		std::lock_guard<std::mutex> hold(_handlersLock);
@@ -94,7 +94,7 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  	}
  	// Committed before the host can see it, so a completion never finds an older status.
  	_status.store(MTLCommandBufferStatusCommitted);
-@@ -3239,10 +3248,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+@@ -3265,10 +3274,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
  	}
  	[self rgfxNoteStage:kRgfxStageCompletionHandlerEnqueue];
  	[self rgfxNoteStage:kRgfxStageCompletionHandlerExecution];
@@ -111,7 +111,7 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  	// What it kept goes after its handlers, which may still name it, and before its waiters
  	// wake, as Metal's buffer lets its retained references go; the blocks
  	// __waitUntilCompletedAsync: was given run between the two, as Metal's do. The destroys
-@@ -3282,10 +3295,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+@@ -3308,10 +3321,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
  	MTLCommandBufferStatus committed = MTLCommandBufferStatusCommitted;
  	_status.compare_exchange_strong(committed, MTLCommandBufferStatusScheduled);
  	[self rgfxNoteStage:kRgfxStageSubmitToHW];
@@ -128,7 +128,7 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  	[self rgfxRunWaiters:_scheduledWaiters done:&_scheduledWaitersDone];
  	_scheduledRan.store(true);
  	if (_scheduled != nil && !_scheduledLeft.exchange(true))
-@@ -3340,7 +3357,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+@@ -3366,7 +3383,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
  // (rgfxDeliverCompletion:). A handler added after the commit, before or after the buffer
  // completes, ends the process with Metal's words, as Metal does on the M3 Max, an AMD 5300M and
  // an Intel 630: so does presentDrawable: after the commit, which adds a scheduled handler.
@@ -137,7 +137,7 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  {
  	if (block == nil)
  		return;
-@@ -3348,10 +3365,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+@@ -3374,10 +3391,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
  	if (_committed)
  		RgfxMetalAssertionFailed("-[_MTLCommandBuffer addCompletedHandler:]",
  		                         @"Completed handler provided after commit call");
@@ -152,7 +152,7 @@ index 0ecad282b9c7b943bca847ec1b30bb16a0343d9f..1bf8643bf7576ce3cf88765a21415296
  {
  	if (block == nil)
  		return;
-@@ -3359,7 +3378,9 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+@@ -3385,7 +3404,9 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
  	if (_committed)
  		RgfxMetalAssertionFailed("-[_MTLCommandBuffer addScheduledHandler:]",
  		                         @"Scheduled handler provided after commit call");
